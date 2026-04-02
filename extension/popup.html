@@ -1,0 +1,265 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Video Stream Detector</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+
+    body {
+      width: 380px;
+      min-height: 200px;
+      background: #1e1e2e;
+      color: #cdd6f4;
+      font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 13px;
+    }
+
+    /* ── Header ── */
+    header {
+      background: #181825;
+      padding: 13px 15px;
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      border-bottom: 1px solid rgba(255,255,255,.07);
+    }
+    header h1 {
+      flex: 1;
+      font-size: 13px;
+      font-weight: 700;
+      color: #89b4fa;
+      display: inline-flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #header-count {
+      display: inline-flex;
+      align-items: center;
+      justify-content: center;
+      min-width: 18px;
+      height: 18px;
+      padding: 0 6px;
+      border-radius: 999px;
+      background: #313244;
+      color: #cdd6f4;
+      font-size: 10px;
+      font-weight: 800;
+      line-height: 1;
+    }
+    #open-dashboard {
+      background: #89b4fa;
+      color: #1e1e2e;
+      border: none;
+      border-radius: 6px;
+      padding: 5px 12px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      transition: background .15s;
+    }
+    #open-dashboard:hover { background: #b4d0fa; }
+
+    /* ── Toolbar ── */
+    .toolbar {
+      display: flex;
+      gap: 6px;
+      padding: 9px 13px;
+      border-bottom: 1px solid rgba(255,255,255,.05);
+    }
+    .toolbar button {
+      flex: 1;
+      background: rgba(255,255,255,.06);
+      color: #cdd6f4;
+      border: 1px solid rgba(255,255,255,.09);
+      border-radius: 6px;
+      padding: 5px 0;
+      font-size: 11px;
+      cursor: pointer;
+      transition: background .15s;
+    }
+    .toolbar button:hover { background: rgba(255,255,255,.13); }
+
+    /* ── Stream list ── */
+    #stream-list { padding: 10px 11px; max-height: 340px; overflow-y: auto; }
+
+    .stream-card {
+      background: rgba(255,255,255,.05);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: 9px;
+      padding: 9px 10px;
+      margin-bottom: 8px;
+      transition: background .15s, border-color .15s;
+    }
+    .stream-card:hover { background: rgba(137,180,250,.09); border-color: rgba(137,180,250,.28); }
+
+    .card-header { display: flex; align-items: center; gap: 7px; margin-bottom: 5px; }
+
+    .badge {
+      padding: 2px 7px;
+      border-radius: 4px;
+      background: #313244;
+      font-size: 10px;
+      font-weight: 800;
+      text-transform: uppercase;
+      letter-spacing: .04em;
+    }
+    .badge.m3u8  { color: #f38ba8; }
+    .badge.mpd   { color: #fab387; }
+    .badge.mp4   { color: #a6e3a1; }
+    .badge.webm  { color: #89dceb; }
+    .badge.ts    { color: #f9e2af; }
+    .badge.video { color: #cba6f7; }
+
+    .card-domain { flex: 1; font-size: 11px; color: #6c7086; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .card-time   { font-size: 10px; color: #45475a; }
+
+    .card-url {
+      font-size: 10px;
+      color: #585b70;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      margin-bottom: 6px;
+    }
+
+    .meta-row {
+      display: flex;
+      gap: 6px;
+      margin-bottom: 8px;
+      flex-wrap: wrap;
+    }
+    .meta-pill {
+      padding: 2px 7px;
+      border-radius: 99px;
+      font-size: 10px;
+      font-weight: 700;
+      background: rgba(255,255,255,.08);
+      color: #cdd6f4;
+      border: 1px solid rgba(255,255,255,.11);
+    }
+
+    .card-actions { display: flex; gap: 6px; flex-wrap: wrap; }
+    .act-btn {
+      flex: 1 1 30%;
+      padding: 4px 0;
+      background: rgba(255,255,255,.07);
+      color: #cdd6f4;
+      border: 1px solid rgba(255,255,255,.09);
+      border-radius: 5px;
+      font-size: 11px;
+      font-weight: 600;
+      cursor: pointer;
+      text-align: center;
+      transition: background .15s;
+    }
+    .act-btn:hover   { background: rgba(255,255,255,.14); }
+    .act-btn.primary { background: #89b4fa; color: #1e1e2e; border-color: transparent; }
+    .act-btn.primary:hover { background: #b4d0fa; }
+    .act-btn.download { background: #a6e3a1; color: #1e1e2e; border-color: transparent; }
+    .act-btn.download:hover { background: #c6f0c2; }
+    .act-btn:disabled { opacity: .45; cursor: not-allowed; pointer-events: none; }
+
+    /* ── Per-card download progress bar ── */
+    .dl-progress-wrap {
+      display: none;
+      height: 4px;
+      background: rgba(255,255,255,.1);
+      border-radius: 2px;
+      margin-bottom: 8px;
+      overflow: hidden;
+    }
+    .dl-progress-bar {
+      height: 100%;
+      width: 0%;
+      background: linear-gradient(90deg, #a6e3a1, #74c780);
+      border-radius: 2px;
+      transition: width .18s ease;
+    }
+
+    /* ── Empty state ── */
+    .empty-state {
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      padding: 30px 16px;
+      color: #585b70;
+      text-align: center;
+    }
+    .empty-state svg { margin-bottom: 10px; opacity: .45; }
+    .empty-state p { font-size: 12px; line-height: 1.6; }
+
+    /* ── Status bar ── */
+    #status-bar {
+      display: flex;
+      justify-content: space-between;
+      padding: 6px 14px;
+      font-size: 10px;
+      color: #45475a;
+      border-top: 1px solid rgba(255,255,255,.05);
+    }
+
+    /* ── Scrollbar ── */
+    ::-webkit-scrollbar { width: 4px; }
+    ::-webkit-scrollbar-track { background: transparent; }
+    ::-webkit-scrollbar-thumb { background: #313244; border-radius: 2px; }
+
+    /* ── Toast ── */
+    .toast {
+      position: fixed;
+      bottom: 38px;
+      left: 50%;
+      transform: translateX(-50%);
+      padding: 6px 16px;
+      border-radius: 6px;
+      font-size: 11px;
+      font-weight: 700;
+      z-index: 9999;
+      pointer-events: none;
+      box-shadow: 0 4px 14px rgba(0,0,0,.45);
+      animation: toast-in .2s ease;
+    }
+    .toast.ok  { background: #a6e3a1; color: #1e1e2e; }
+    .toast.err { background: #f38ba8; color: #1e1e2e; }
+    @keyframes toast-in { from { opacity:0; transform:translateX(-50%) translateY(6px); } to { opacity:1; transform:translateX(-50%) translateY(0); } }
+  </style>
+</head>
+<body>
+
+<header>
+  <svg width="16" height="16" viewBox="0 0 24 24" fill="none"
+    stroke="#89b4fa" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+    <polygon points="23 7 16 12 23 17 23 7"/>
+    <rect x="1" y="5" width="15" height="14" rx="2" ry="2"/>
+  </svg>
+  <h1>Video Stream Detector <span id="header-count">0</span></h1>
+  <button id="open-dashboard">Open Dashboard</button>
+</header>
+
+<div class="toolbar">
+  <button id="btn-refresh">⟳ Refresh</button>
+  <button id="btn-clear">✕ Clear</button>
+  <button id="btn-send-all">↗ Send All</button>
+</div>
+
+<div id="stream-list">
+  <div class="empty-state">
+    <svg width="30" height="30" viewBox="0 0 24 24" fill="none"
+      stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round">
+      <circle cx="12" cy="12" r="10"/>
+      <line x1="12" y1="8"  x2="12" y2="12"/>
+      <line x1="12" y1="16" x2="12.01" y2="16"/>
+    </svg>
+    <p>No video streams detected yet.<br/>Play a video to start capturing.</p>
+  </div>
+</div>
+
+<div id="status-bar">
+  <span id="stream-count">0 links on this page</span>
+  <span id="backend-status">Backend: checking…</span>
+</div>
+
+<script src="popup.js"></script>
+</body>
+</html>

@@ -1,0 +1,37 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+:root {
+  --bg-page:    #0f0f17;
+  --bg-card:    #1e1e2e;
+  --bg-header:  #181825;
+  --border:     rgba(255, 255, 255, 0.08);
+  --text:       #cdd6f4;
+  --text-muted: #6c7086;
+}
+
+html,
+body {
+  background-color: var(--bg-page);
+  color: var(--text);
+}
+
+/* ── Smooth scrollbar ── */
+::-webkit-scrollbar        { width: 6px; height: 6px; }
+::-webkit-scrollbar-track  { background: transparent; }
+::-webkit-scrollbar-thumb  { background: #313244; border-radius: 3px; }
+::-webkit-scrollbar-thumb:hover { background: #45475a; }
+
+/* ── Focus ring ── */
+*:focus-visible {
+  outline: 2px solid #89b4fa;
+  outline-offset: 2px;
+}
+
+/* ── Indeterminate progress bar ── */
+@keyframes indeterminate {
+  0%   { transform: translateX(-100%); }
+  50%  { transform: translateX(60%); }
+  100% { transform: translateX(250%); }
+}
