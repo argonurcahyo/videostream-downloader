@@ -18,7 +18,23 @@ const CORS = {
 
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36';
 
-async function timedFetch(url: string, ms = 10_000, referer?: string): Promise<Response> {
+function buildFetchContext(targetUrl: string, rawReferer?: string | null): { referer?: string; origin?: string } {
+  const fallbackOrigin = (() => {
+    try { return new URL(targetUrl).origin; }
+    catch { return undefined; }
+  })();
+
+  if (!rawReferer) return fallbackOrigin ? { referer: fallbackOrigin, origin: fallbackOrigin } : {};
+  try {
+    const referer = new URL(rawReferer).href;
+    const origin  = new URL(rawReferer).origin;
+    return { referer, origin };
+  } catch {
+    return fallbackOrigin ? { referer: fallbackOrigin, origin: fallbackOrigin } : {};
+  }
+}
+
+async function timedFetch(url: string, ms = 10_000, context?: { referer?: string; origin?: string }): Promise<Response> {
   const ctrl  = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), ms);
   try {
@@ -27,13 +43,70 @@ async function timedFetch(url: string, ms = 10_000, referer?: string): Promise<R
         'User-Agent':      UA,
         'Accept':          '*/*',
         'Accept-Encoding': 'identity',
-        ...(referer ? { Referer: referer } : {}),
+        ...(context?.referer ? { Referer: context.referer } : {}),
+        ...(context?.origin ? { Origin: context.origin } : {}),
       },
       signal: ctrl.signal,
     });
   } finally {
     clearTimeout(timer);
   }
+}
+
+function contextKey(ctx?: { referer?: string; origin?: string }): string {
+  return `${ctx?.referer ?? ''}__${ctx?.origin ?? ''}`;
+}
+
+function buildProbeContexts(targetUrl: string, rawReferer?: string | null): Array<{ referer?: string; origin?: string }> {
+  const out: Array<{ referer?: string; origin?: string }> = [];
+  const seen = new Set<string>();
+  const add = (ctx?: { referer?: string; origin?: string }) => {
+    const key = contextKey(ctx);
+    if (seen.has(key)) return;
+    seen.add(key);
+    out.push(ctx ?? {});
+  };
+
+  const targetOrigin = (() => {
+    try { return new URL(targetUrl).origin; }
+    catch { return undefined; }
+  })();
+
+  const full = buildFetchContext(targetUrl, rawReferer ?? null);
+  add(full);
+
+  if (full.referer) {
+    try {
+      const r = new URL(full.referer);
+      const originOnly = r.origin;
+      add({ referer: originOnly, origin: originOnly });
+    } catch {
+      // ignore invalid referer parsing
+    }
+  }
+
+  if (targetOrigin) add({ referer: targetOrigin, origin: targetOrigin });
+  add({});
+  return out;
+}
+
+async function fetchWithContexts(
+  targetUrl: string,
+  contexts: Array<{ referer?: string; origin?: string }>,
+  timeoutMs: number,
+): Promise<{ response: Response | null; context: { referer?: string; origin?: string } | null }> {
+  let lastRes: Response | null = null;
+  for (const ctx of contexts) {
+    try {
+      const res = await timedFetch(targetUrl, timeoutMs, ctx);
+      lastRes = res;
+      if (res.ok) return { response: res, context: ctx };
+      if (res.status === 401 || res.status === 403) continue;
+    } catch {
+      // try next context
+    }
+  }
+  return { response: lastRes, context: null };
 }
 
 /** Parse ISO 8601 duration: PT1H2M3.5S */
@@ -109,7 +182,7 @@ function parseVariant(inf: string, uri: string, baseUrl: string): Variant {
   };
 }
 
-async function probeM3u8(text: string, baseUrl: string, depth = 0): Promise<M3u8Result> {
+async function probeM3u8(text: string, baseUrl: string, context?: { referer?: string; origin?: string }, depth = 0): Promise<M3u8Result> {
   const lines    = text.split('\n').map(l => l.trim()).filter(Boolean);
   const isMaster = lines.some(l => l.startsWith('#EXT-X-STREAM-INF'));
 
@@ -135,9 +208,9 @@ async function probeM3u8(text: string, baseUrl: string, depth = 0): Promise<M3u8
     let duration = 0, segments = 0;
     for (const v of variants) {
       try {
-        const res = await timedFetch(v.url, 8_000, new URL(baseUrl).origin);
+        const res = await timedFetch(v.url, 8_000, context);
         if (res.ok) {
-          const r = await probeM3u8(await res.text(), v.url, 1);
+          const r = await probeM3u8(await res.text(), v.url, context, 1);
           duration = r.duration;
           segments = r.segments;
           break;
@@ -171,18 +244,35 @@ export async function GET(req: NextRequest) {
     return NextResponse.json({ error: 'Missing url' }, { status: 400, headers: CORS });
   }
 
+  const rawReferer = req.nextUrl.searchParams.get('referer') ?? req.nextUrl.searchParams.get('pageUrl');
+
   let origin: string;
   try { origin = new URL(url).origin; }
   catch {
     return NextResponse.json({ error: 'Invalid URL' }, { status: 400, headers: CORS });
   }
 
+  const contexts = buildProbeContexts(url, rawReferer ?? origin);
+
   try {
-    const res = await timedFetch(url, 12_000, origin);
-    if (!res.ok) {
+    const first = await fetchWithContexts(url, contexts, 12_000);
+    const res = first.response;
+    const activeContext = first.context ?? contexts[0] ?? {};
+
+    if (!res?.ok) {
+      // Anti-hotlink hosts can block server-side probing even when playback is valid.
+      // Return a non-fatal payload so UI can still show the captured stream.
       return NextResponse.json(
-        { error: `Upstream ${res.status}` },
-        { status: 502, headers: CORS },
+        {
+          ok: true,
+          format: /\.mpd(\?|$)/i.test(url) ? 'mpd' : /\.m3u8(\?|$)/i.test(url) ? 'm3u8' : 'unknown',
+          duration: null,
+          segments: 0,
+          variants: [],
+          probeUnavailable: true,
+          upstreamStatus: res?.status ?? null,
+        },
+        { headers: CORS },
       );
     }
 
@@ -191,7 +281,7 @@ export async function GET(req: NextRequest) {
     // ── M3U8 ──────────────────────────────────────────────────────────────────
     if (ct.includes('mpegurl') || /\.m3u8/i.test(url)) {
       const text = await res.text();
-      const { duration, segments, variants } = await probeM3u8(text, url);
+      const { duration, segments, variants } = await probeM3u8(text, url, activeContext);
       return NextResponse.json(
         { ok: true, format: 'm3u8', duration: Math.round(duration), segments, variants },
         { headers: CORS },

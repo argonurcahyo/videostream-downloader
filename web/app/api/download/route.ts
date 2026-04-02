@@ -80,6 +80,58 @@ const FETCH_HEADERS = {
   'Accept-Encoding': 'identity', // avoid compressed responses we'd need to decompress
 };
 
+function buildFetchContext(targetUrl: string, rawReferer?: string | null): Record<string, string> {
+  const fallbackOrigin = (() => {
+    try { return new URL(targetUrl).origin; }
+    catch { return ''; }
+  })();
+
+  if (!rawReferer) {
+    return fallbackOrigin ? { Referer: fallbackOrigin, Origin: fallbackOrigin } : {};
+  }
+
+  try {
+    const referer = new URL(rawReferer).href;
+    const origin  = new URL(rawReferer).origin;
+    return { Referer: referer, Origin: origin };
+  } catch {
+    return fallbackOrigin ? { Referer: fallbackOrigin, Origin: fallbackOrigin } : {};
+  }
+}
+
+function sanitizeForwardHeaders(input: unknown): Record<string, string> {
+  if (!input || typeof input !== 'object') return {};
+  const src = input as Record<string, unknown>;
+  const allow = new Set([
+    'cookie',
+    'referer',
+    'origin',
+    'user-agent',
+    'accept',
+    'accept-language',
+    'sec-fetch-site',
+    'sec-fetch-mode',
+    'sec-fetch-dest',
+  ]);
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(src)) {
+    const key = k.toLowerCase();
+    if (!allow.has(key)) continue;
+    if (typeof v !== 'string' || !v) continue;
+    if (key === 'cookie' && v.length > 8192) continue;
+    out[key === 'user-agent' ? 'User-Agent'
+      : key === 'accept' ? 'Accept'
+      : key === 'accept-language' ? 'Accept-Language'
+      : key === 'referer' ? 'Referer'
+      : key === 'origin' ? 'Origin'
+      : key === 'sec-fetch-site' ? 'Sec-Fetch-Site'
+      : key === 'sec-fetch-mode' ? 'Sec-Fetch-Mode'
+      : key === 'sec-fetch-dest' ? 'Sec-Fetch-Dest'
+      : 'Cookie'] = v;
+  }
+  return out;
+}
+
 async function timedFetch(url: string, ms = 30_000, extraHeaders?: Record<string, string>): Promise<Response> {
   const controller = new AbortController();
   const tid = setTimeout(() => controller.abort(), ms);
@@ -98,17 +150,17 @@ async function timedFetch(url: string, ms = 30_000, extraHeaders?: Record<string
 // ─── HLS downloader ───────────────────────────────────────────────────────────
 const SEGMENT_BATCH = 8; // concurrent segment fetches
 
-async function downloadHLS(playlistUrl: string): Promise<{ buffer: Buffer; filename: string }> {
+async function downloadHLS(playlistUrl: string, contextHeaders: Record<string, string>): Promise<{ buffer: Buffer; filename: string }> {
   log('info', 'HLS download started', { url: playlistUrl.slice(0, 90) });
 
   // Fetch playlist
-  let playlist = parseM3U8(await (await timedFetch(playlistUrl)).text(), playlistUrl);
+  let playlist = parseM3U8(await (await timedFetch(playlistUrl, 30_000, contextHeaders)).text(), playlistUrl);
 
   // Resolve master → highest-bandwidth variant
   if (playlist.isMaster && playlist.variants?.length) {
     const best = [...playlist.variants].sort((a, b) => b.bandwidth - a.bandwidth)[0];
     log('info', `Master: selected ${best.bandwidth} bps variant`);
-    playlist = parseM3U8(await (await timedFetch(best.uri)).text(), best.uri);
+    playlist = parseM3U8(await (await timedFetch(best.uri, 30_000, contextHeaders)).text(), best.uri);
   }
 
   const segments = playlist.segments ?? [];
@@ -121,7 +173,7 @@ async function downloadHLS(playlistUrl: string): Promise<{ buffer: Buffer; filen
   for (let i = 0; i < segments.length; i += SEGMENT_BATCH) {
     const batch = segments.slice(i, i + SEGMENT_BATCH);
     const results = await Promise.all(
-      batch.map(s => timedFetch(s.uri, 20_000, { Referer: new URL(playlistUrl).origin }).then(r => r.arrayBuffer()))
+      batch.map(s => timedFetch(s.uri, 20_000, contextHeaders).then(r => r.arrayBuffer()))
     );
     buffers.push(...results);
     log('debug', `Segments ${i + 1}–${Math.min(i + SEGMENT_BATCH, segments.length)}/${segments.length}`);
@@ -141,9 +193,8 @@ async function downloadHLS(playlistUrl: string): Promise<{ buffer: Buffer; filen
 }
 
 // ─── Direct / proxy download ──────────────────────────────────────────────────
-async function proxyDownload(url: string): Promise<NextResponse> {
-  const referer = (() => { try { return new URL(url).origin; } catch { return ''; } })();
-  const upstream = await timedFetch(url, 60_000, referer ? { Referer: referer } : {});
+async function proxyDownload(url: string, contextHeaders: Record<string, string>): Promise<NextResponse> {
+  const upstream = await timedFetch(url, 60_000, contextHeaders);
 
   const contentType = upstream.headers.get('content-type') ?? 'video/mp4';
   const rawName     = new URL(url).pathname.split('/').pop() ?? `video_${Date.now()}.mp4`;
@@ -177,6 +228,11 @@ export async function POST(req: NextRequest) {
     try { new URL(url); }
     catch { return NextResponse.json({ error: 'Invalid URL' }, { status: 400, headers: CORS }); }
 
+    const contextHeaders = {
+      ...buildFetchContext(url, body.referer || body.pageUrl),
+      ...sanitizeForwardHeaders(body.requestHeaders),
+    };
+
     // Detect type: explicit override > URL sniff
     const type: string = body.type || (url.toLowerCase().includes('.m3u8') ? 'm3u8' : 'mp4');
 
@@ -184,11 +240,11 @@ export async function POST(req: NextRequest) {
 
     if (type === 'm3u8') {
       // Parse playlist first so we know the segment list before streaming begins
-      let playlist = parseM3U8(await (await timedFetch(url)).text(), url);
+      let playlist = parseM3U8(await (await timedFetch(url, 30_000, contextHeaders)).text(), url);
       if (playlist.isMaster && playlist.variants?.length) {
         const best = [...playlist.variants].sort((a, b) => b.bandwidth - a.bandwidth)[0];
         log('info', `Master: selected ${best.bandwidth} bps variant`);
-        playlist = parseM3U8(await (await timedFetch(best.uri)).text(), best.uri);
+        playlist = parseM3U8(await (await timedFetch(best.uri, 30_000, contextHeaders)).text(), best.uri);
       }
       const segs = playlist.segments ?? [];
       if (!segs.length) throw new Error('Playlist contains no segments');
@@ -196,8 +252,6 @@ export async function POST(req: NextRequest) {
       const hostname     = new URL(url).hostname.replace(/\./g, '_');
       const filename     = `hls_${hostname}_${Date.now()}.ts`;
       const totalBatches = Math.ceil(segs.length / SEGMENT_BATCH);
-      const referer      = (() => { try { return new URL(url).origin; } catch { return ''; } })();
-
       log('info', `Streaming ${segs.length} segs / ${totalBatches} batches → ${filename}`);
 
       // Stream segments batch-by-batch so the client gets progress updates
@@ -211,7 +265,7 @@ export async function POST(req: NextRequest) {
           try {
             const bufs = await Promise.all(
               batch.map(s =>
-                timedFetch(s.uri, 20_000, referer ? { Referer: referer } : {})
+                timedFetch(s.uri, 20_000, contextHeaders)
                   .then(r => r.arrayBuffer())
                   // Skip individual bad segments rather than crashing the stream
                   .catch(e => { log('warn', `Skipping segment: ${e.message}`); return new ArrayBuffer(0); })
@@ -243,7 +297,7 @@ export async function POST(req: NextRequest) {
     }
 
     // mp4, webm, mpd, or anything else → proxy-stream
-    return proxyDownload(url);
+    return proxyDownload(url, contextHeaders);
 
   } catch (err) {
     const detail = err instanceof Error ? err.message : String(err);

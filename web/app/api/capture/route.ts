@@ -3,7 +3,7 @@
 // POST /api/capture  — receive a detected stream from the extension
 // ============================================================
 import { NextRequest, NextResponse } from 'next/server';
-import { addEntry }                  from '@/lib/store';
+import { addOrUpdateEntry }          from '@/lib/store';
 import { log }                       from '@/lib/logger';
 import type { VideoType }            from '@/lib/store';
 
@@ -26,7 +26,18 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: 'Invalid JSON body' }, { status: 400, headers: CORS });
     }
 
-    const { url, type, tabId, mimeType, domain, contentLength, timestamp, pageTitle } = body;
+    const {
+      url,
+      type,
+      tabId,
+      mimeType,
+      domain,
+      contentLength,
+      timestamp,
+      pageTitle,
+      pageUrl,
+      requestHeaders,
+    } = body;
 
     // ── Validation ──────────────────────────────────────────
     if (!url || typeof url !== 'string') {
@@ -77,7 +88,7 @@ export async function POST(req: NextRequest) {
     const resolvedType: VideoType = VALID_TYPES.has(type) ? (type as VideoType) : 'video';
 
     // ── Store ────────────────────────────────────────────────
-    const entry = addEntry({
+    const { entry, isNew } = addOrUpdateEntry({
       url,
       type:          resolvedType,
       mimeType:      typeof mimeType === 'string'      ? mimeType      : 'unknown',
@@ -86,11 +97,16 @@ export async function POST(req: NextRequest) {
       contentLength: typeof contentLength === 'number' ? contentLength : null,
       timestamp:     typeof timestamp === 'string'     ? timestamp     : new Date().toISOString(),
       pageTitle:     typeof pageTitle  === 'string'     ? pageTitle     : undefined,
+      pageUrl:       typeof pageUrl    === 'string'     ? pageUrl       : undefined,
+      requestHeaders:
+        requestHeaders && typeof requestHeaders === 'object'
+          ? (requestHeaders as Record<string, string>)
+          : undefined,
     });
 
-    if (!entry) {
-      log('info', 'Duplicate URL — ignored', { url: url.slice(0, 90) });
-      return NextResponse.json({ ok: true, duplicate: true }, { headers: CORS });
+    if (!isNew) {
+      log('info', 'Duplicate URL — merged metadata', { url: url.slice(0, 90) });
+      return NextResponse.json({ ok: true, duplicate: true, merged: true, id: entry.id }, { headers: CORS });
     }
 
     log('info', `Captured ${resolvedType}`, { url: url.slice(0, 90), tabId });

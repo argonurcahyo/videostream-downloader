@@ -28,6 +28,10 @@ export interface VideoEntry {
   capturedAt: string;
   /** Page title of the source tab at capture time */
   pageTitle?: string;
+  /** Page URL of the source tab at capture time */
+  pageUrl?: string;
+  /** Request headers captured by extension for this stream URL */
+  requestHeaders?: Record<string, string>;
 }
 
 // ─── Singleton store ──────────────────────────────────────────────────────────
@@ -45,22 +49,44 @@ function getStore(): StoreMap {
 
 // ─── Write ────────────────────────────────────────────────────────────────────
 /**
- * Add a new entry. Returns null if the URL is a duplicate.
+ * Insert or merge an entry by URL.
+ * Returns the resulting entry and whether this URL was newly inserted.
  */
-export function addEntry(
+export function addOrUpdateEntry(
   data: Omit<VideoEntry, 'id' | 'capturedAt'>
-): VideoEntry | null {
+): { entry: VideoEntry; isNew: boolean } {
   const store = getStore();
-  if (store.has(data.url)) return null; // deduplicate
+  const existing = store.get(data.url);
 
-  const entry: VideoEntry = {
+  if (!existing) {
+    const entry: VideoEntry = {
+      ...data,
+      id:         crypto.randomUUID(),
+      capturedAt: new Date().toISOString(),
+    };
+    store.set(data.url, entry);
+    return { entry, isNew: true };
+  }
+
+  const merged: VideoEntry = {
+    ...existing,
     ...data,
-    id:         crypto.randomUUID(),
-    capturedAt: new Date().toISOString(),
+    id: existing.id,
+    capturedAt: existing.capturedAt,
+    type: data.type || existing.type,
+    mimeType: data.mimeType !== 'unknown' ? data.mimeType : existing.mimeType,
+    domain: data.domain || existing.domain,
+    contentLength: data.contentLength ?? existing.contentLength,
+    pageTitle: data.pageTitle || existing.pageTitle,
+    pageUrl: data.pageUrl || existing.pageUrl,
+    requestHeaders: {
+      ...(existing.requestHeaders || {}),
+      ...(data.requestHeaders || {}),
+    },
   };
 
-  store.set(data.url, entry);
-  return entry;
+  store.set(data.url, merged);
+  return { entry: merged, isNew: false };
 }
 
 // ─── Read ─────────────────────────────────────────────────────────────────────

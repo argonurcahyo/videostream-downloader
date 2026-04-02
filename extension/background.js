@@ -160,14 +160,53 @@ const tabStreams = new Map();
 function storeStream(tabId, metadata) {
   if (!tabStreams.has(tabId)) tabStreams.set(tabId, new Map());
   const streams = tabStreams.get(tabId);
-  if (streams.has(metadata.url)) return false; // duplicate
-  streams.set(metadata.url, metadata);
-  return true;
+  const existing = streams.get(metadata.url);
+
+  if (!existing) {
+    streams.set(metadata.url, metadata);
+    return { action: 'new', entry: metadata };
+  }
+
+  const merged = mergeMetadata(existing, metadata);
+  const changed = JSON.stringify(merged) !== JSON.stringify(existing);
+  if (changed) {
+    streams.set(metadata.url, merged);
+    return { action: 'updated', entry: merged };
+  }
+
+  return { action: 'duplicate', entry: existing };
 }
 
 // ─── Pending delivery queue (streams captured before CS was ready) ───────────
 /** @type {Map<number, Object[]>} */
 const pendingQueue = new Map();
+
+// Request header hints captured from the browser request path.
+// Needed for anti-hotlink/CDN sources that require cookie+referer/origin.
+/** @type {Map<string, Object>} */
+const requestHeaderHints = new Map();
+/** @type {Map<string, Object>} */
+const requestHeaderHintsByReqId = new Map();
+
+function mergeMetadata(existing, incoming) {
+  const keepExisting = (v) => v !== undefined && v !== null && v !== '';
+  const pick = (a, b) => (keepExisting(a) ? a : b);
+
+  return {
+    ...existing,
+    ...incoming,
+    type:          pick(incoming.type, existing.type),
+    mimeType:      pick(incoming.mimeType, existing.mimeType),
+    domain:        pick(incoming.domain, existing.domain),
+    contentLength: keepExisting(incoming.contentLength) ? incoming.contentLength : existing.contentLength,
+    pageTitle:     pick(incoming.pageTitle, existing.pageTitle),
+    pageUrl:       pick(incoming.pageUrl, existing.pageUrl),
+    requestHeaders: {
+      ...(existing.requestHeaders || {}),
+      ...(incoming.requestHeaders || {}),
+    },
+  };
+}
 
 function updateTabBadge(tabId) {
   const count = tabStreams.has(tabId) ? tabStreams.get(tabId).size : 0;
@@ -271,7 +310,32 @@ function getDomain(url) {
   catch { return 'unknown'; }
 }
 
-function buildMetadata(url, mimeType, tabId, contentLength, source) {
+function pickForwardHeaders(requestHeaders) {
+  if (!Array.isArray(requestHeaders)) return null;
+  const allowed = new Set([
+    'cookie',
+    'referer',
+    'origin',
+    'user-agent',
+    'accept',
+    'accept-language',
+    'sec-fetch-site',
+    'sec-fetch-mode',
+    'sec-fetch-dest',
+  ]);
+
+  const out = {};
+  for (const h of requestHeaders) {
+    const key = (h?.name || '').toLowerCase();
+    if (!allowed.has(key)) continue;
+    if (typeof h?.value !== 'string' || !h.value) continue;
+    out[key] = h.value;
+  }
+  return Object.keys(out).length ? out : null;
+}
+
+function buildMetadata(url, mimeType, tabId, contentLength, source, requestId) {
+  const headerHints = requestHeaderHints.get(url) ?? (requestId ? requestHeaderHintsByReqId.get(requestId) : null) ?? null;
   return {
     url,
     type:          detectType(url, mimeType),
@@ -281,36 +345,39 @@ function buildMetadata(url, mimeType, tabId, contentLength, source) {
     contentLength: contentLength ?? null,
     timestamp:     new Date().toISOString(),
     source,
+    requestHeaders: headerHints,
   };
 }
 
 // ─── Dispatch: store → notify content script → POST to backend ────────────────
 async function dispatch(metadata) {
-  const isNew = storeStream(metadata.tabId, metadata);
-  if (!isNew) return;
+  const result = storeStream(metadata.tabId, metadata);
+  if (result.action === 'duplicate') return;
+
+  const payload = result.entry;
   updateTabBadge(metadata.tabId);
 
   // Enrich with the source page title so the dashboard can show it
   try {
     const tab = await chrome.tabs.get(metadata.tabId);
-    if (tab?.title) metadata.pageTitle = tab.title;
-    if (tab?.url) metadata.pageUrl = tab.url;
+    if (tab?.title && !payload.pageTitle) payload.pageTitle = tab.title;
+    if (tab?.url && !payload.pageUrl) payload.pageUrl = tab.url;
   } catch { /* tab may have been closed */ }
 
-  log('info', `[CAPTURED] ${metadata.type.toUpperCase()} (${metadata.source}) | ${metadata.domain}`, {
-    url: metadata.url.slice(0, 100),
+  log('info', `[CAPTURED] ${payload.type.toUpperCase()} (${payload.source}${result.action === 'updated' ? ' +merged' : ''}) | ${payload.domain}`, {
+    url: payload.url.slice(0, 100),
   });
 
   chrome.tabs.sendMessage(metadata.tabId, {
     type:    'STREAM_DETECTED',
-    payload: metadata,
+    payload,
   }).catch(() => {
     // Content script not yet ready — queue for delivery on CONTENT_READY
     if (!pendingQueue.has(metadata.tabId)) pendingQueue.set(metadata.tabId, []);
-    pendingQueue.get(metadata.tabId).push(metadata);
+    pendingQueue.get(metadata.tabId).push(payload);
   });
 
-  sendToBackend(metadata);
+  sendToBackend(payload);
 }
 
 // ─── onResponseStarted ────────────────────────────────────────────────────────
@@ -318,7 +385,7 @@ async function dispatch(metadata) {
 // This is the primary capture hook (same timing as IDM).
 chrome.webRequest.onResponseStarted.addListener(
   (details) => {
-    const { url, tabId, type: reqType, responseHeaders, statusCode } = details;
+    const { url, tabId, type: reqType, responseHeaders, statusCode, requestId } = details;
 
     if (tabId < 0)                            return;
     if (statusCode < 200 || statusCode >= 400) return;
@@ -350,7 +417,7 @@ chrome.webRequest.onResponseStarted.addListener(
       return;
     }
 
-    dispatch(buildMetadata(url, mimeType, tabId, contentLength, 'onResponseStarted'));
+    dispatch(buildMetadata(url, mimeType, tabId, contentLength, 'onResponseStarted', requestId));
   },
   { urls: ['<all_urls>'] },
   ['responseHeaders', 'extraHeaders'] // extraHeaders needed for some CDN servers
@@ -361,7 +428,7 @@ chrome.webRequest.onResponseStarted.addListener(
 // at the earliest possible moment, even before the server responds.
 chrome.webRequest.onBeforeRequest.addListener(
   (details) => {
-    const { url, tabId } = details;
+    const { url, tabId, requestId } = details;
 
     if (tabId < 0)          return;
     if (isLocalhost(url))   return;
@@ -373,10 +440,30 @@ chrome.webRequest.onBeforeRequest.addListener(
     // Only act on strong URL-pattern matches (no headers available yet)
     if (!EARLY_CAPTURE_PATTERNS.some(p => p.test(url))) return;
 
-    dispatch(buildMetadata(url, '', tabId, null, 'onBeforeRequest'));
+    dispatch(buildMetadata(url, '', tabId, null, 'onBeforeRequest', requestId));
   },
   { urls: ['<all_urls>'] },
   ['requestBody']
+);
+
+// Capture original browser request headers for stream URLs.
+chrome.webRequest.onBeforeSendHeaders.addListener(
+  (details) => {
+    const { url, tabId, type: reqType, requestHeaders, requestId } = details;
+    if (tabId < 0) return;
+    if (IGNORED_REQUEST_TYPES.has(reqType)) return;
+    if (isLocalhost(url) || isStaticAsset(url) || isAdUrl(url)) return;
+    if (isHlsSegment(url) || isNonVideoExt(url)) return;
+    if (reqType !== 'media' && !isVideoUrl(url) && !EARLY_CAPTURE_PATTERNS.some(p => p.test(url))) return;
+
+    const hints = pickForwardHeaders(requestHeaders);
+    if (hints) {
+      requestHeaderHints.set(url, hints);
+      if (requestId) requestHeaderHintsByReqId.set(requestId, hints);
+    }
+  },
+  { urls: ['<all_urls>'] },
+  ['requestHeaders', 'extraHeaders']
 );
 
 // ─── Send to local Next.js backend ────────────────────────────────────────────

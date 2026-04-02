@@ -148,7 +148,13 @@ async function downloadOne(i) {
     const res = await fetch(DOWNLOAD_ENDPOINT, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ url: s.url, type: s.type }),
+      body: JSON.stringify({
+        url: s.url,
+        type: s.type,
+        pageUrl: s.pageUrl,
+        referer: s.requestHeaders?.referer || s.pageUrl,
+        requestHeaders: s.requestHeaders,
+      }),
     });
 
     if (!res.ok) {
@@ -274,9 +280,14 @@ async function probeEligibleStreams(list) {
 }
 
 async function probeWithRetry(url, tries = 3, delayMs = 700) {
+  const stream = streams.find(s => s.url === url);
+  const referer = stream?.requestHeaders?.referer || stream?.pageUrl;
+  const qs = new URLSearchParams({ url });
+  if (referer) qs.set('referer', referer);
+
   for (let i = 0; i < tries; i++) {
     try {
-      const r = await fetch(`${PROBE_ENDPOINT}?url=${encodeURIComponent(url)}`, {
+      const r = await fetch(`${PROBE_ENDPOINT}?${qs.toString()}`, {
         signal: AbortSignal.timeout(12_000),
       });
       if (r.ok) {
@@ -292,6 +303,8 @@ async function probeWithRetry(url, tries = 3, delayMs = 700) {
 }
 
 function isLikelyDownloadable(s) {
+  const t = String(s?.type || '').toLowerCase();
+  if (t === 'm3u8' || t === 'mpd') return true;
   const d = Number(s?.probe?.duration ?? 0);
   const z = Number(s?.probe?.size ?? s?.contentLength ?? 0);
   return d > 0 || z > 0;
@@ -303,7 +316,16 @@ function isSamePage(streamPageUrl, activePageUrl) {
   try {
     const a = new URL(activePageUrl);
     const b = new URL(streamPageUrl);
-    return a.origin === b.origin && a.pathname === b.pathname;
+
+    // SPA and embedded players often change pathname while staying on the same
+    // playback origin, so keep matching at host/origin level.
+    if (a.origin === b.origin) return true;
+    if (a.hostname === b.hostname) return true;
+
+    // Fallback for subdomain player hosts (e.g. www.site.com vs player.site.com).
+    const baseA = a.hostname.split('.').slice(-2).join('.');
+    const baseB = b.hostname.split('.').slice(-2).join('.');
+    return baseA && baseA === baseB;
   } catch {
     return true;
   }

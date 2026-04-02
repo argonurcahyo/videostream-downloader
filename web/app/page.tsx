@@ -42,6 +42,7 @@ interface VideoEntry {
   capturedAt:    string;
   pageTitle?:    string;
   pageUrl?:      string;
+  requestHeaders?: Record<string, string>;
 }
 
 interface StreamVariant {
@@ -55,9 +56,13 @@ interface StreamVariant {
 }
 
 interface ProbeData {
-  duration:  number | null;
+  duration: number | null;
   segments?: number;
-  variants:  StreamVariant[];
+  variants: StreamVariant[];
+  format?: string;
+  size?: number | null;
+  probeUnavailable?: boolean;
+  upstreamStatus?: number | null;
 }
 
 type GroupedVideos = Record<string, VideoEntry[]>;
@@ -162,7 +167,10 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
   useEffect(() => {
     if (entry.type !== 'm3u8' && entry.type !== 'mpd') return;
     setProbeState('loading');
-    fetch(`/api/probe?url=${encodeURIComponent(entry.url)}`)
+    const qs = new URLSearchParams({ url: entry.url });
+    const probeReferer = entry.requestHeaders?.referer || entry.pageUrl;
+    if (probeReferer) qs.set('referer', probeReferer);
+    fetch(`/api/probe?${qs.toString()}`)
       .then(r => r.json())
       .then(d => {
         if (d.ok) {
@@ -184,6 +192,16 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
     (needsProbe && probeState === 'done' && ((probeData?.duration ?? 0) > 0 || (probeData?.segments ?? 0) > 0));
   const isProbing = needsProbe && probeState === 'loading';
 
+  const triggerDirectFallback = (url: string) => {
+    const a = document.createElement('a');
+    a.href = url;
+    a.target = '_blank';
+    a.rel = 'noreferrer';
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+  };
+
   const handleDownload = async (finalFilename = filename) => {
     if (dlState === 'pending') return;
     setRenameValue(null);
@@ -200,9 +218,31 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
       const res = await fetch('/api/download', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ url: selectedVariantUrl || entry.url, type: entry.type }),
+        body: JSON.stringify({
+          url: selectedVariantUrl || entry.url,
+          type: entry.type,
+          pageUrl: entry.pageUrl,
+          referer: entry.requestHeaders?.referer || entry.pageUrl,
+          requestHeaders: entry.requestHeaders,
+        }),
       });
-      if (!res.ok) throw new Error('Download failed');
+      if (!res.ok) {
+        const errPayload = await res.json().catch(() => ({}));
+        const detail = String(errPayload?.detail || errPayload?.error || `HTTP ${res.status}`);
+
+        // Some hosts reject Node fetch (403) but succeed via direct browser/IDM flow.
+        if (res.status === 403) {
+          if (progressTimerRef.current) { window.clearInterval(progressTimerRef.current); progressTimerRef.current = null; }
+          triggerDirectFallback(selectedVariantUrl || entry.url);
+          setDlState('done');
+          setDlProgress(100);
+          setDlEta('Direct fallback opened (IDM/browser)');
+          setTimeout(() => { setDlState('idle'); setDlProgress(null); setDlEta(null); }, 3500);
+          return;
+        }
+
+        throw new Error(detail);
+      }
 
       const total        = parseInt(res.headers.get('content-length')  ?? '0', 10);
       const totalBatches = parseInt(res.headers.get('x-total-batches') ?? '0', 10);
@@ -256,18 +296,24 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
       initial={{ opacity: 0, scale: 0.98 }}
       animate={{ opacity: 1, scale: 1 }}
       exit={{ opacity: 0, scale: 0.95 }}
-      className={`bg-neutral-900 border rounded-2xl p-4 flex flex-col gap-4 transition-all duration-300
-        ${isReady ? 'border-neutral-800 hover:border-neutral-700' : 'border-neutral-800/25 opacity-30 hover:opacity-50 hover:border-neutral-800/40'}
-        ${viewMode === 'list' ? 'flex-row items-center' : ''}`}
+      className={`border rounded-2xl p-4 flex flex-col gap-4 transition-all duration-300
+        ${isReady
+          ? 'bg-neutral-900 border-neutral-800 hover:border-neutral-700'
+          : 'bg-neutral-950 border-neutral-800/20 opacity-20 grayscale hover:opacity-35 hover:border-neutral-800/30'}
+        ${viewMode === 'list' ? 'md:flex-row md:items-start md:justify-between md:gap-5' : ''}`}
     >
-      <div className={`flex-1 min-w-0 ${viewMode === 'list' ? 'flex items-center gap-4' : ''}`}>
-        <div className={`w-12 h-12 rounded-xl ${badge.bg} border ${badge.border} flex items-center justify-center shrink-0`}>
-          <PlayCircle className={`w-6 h-6 ${badge.text}`} />
+      <div className={`flex-1 min-w-0 ${viewMode === 'list' ? 'flex items-start gap-4' : ''}`}>
+        <div className={`w-12 h-12 rounded-xl border flex items-center justify-center shrink-0 ${
+          isReady ? `${badge.bg} ${badge.border}` : 'bg-neutral-800/40 border-neutral-700/40'
+        }`}>
+          <PlayCircle className={`w-6 h-6 ${isReady ? badge.text : 'text-neutral-600'}`} />
         </div>
         
-        <div className="flex-1 min-w-0 mt-3 md:mt-0">
+        <div className={`flex-1 min-w-0 ${viewMode === 'list' ? '' : 'mt-3 md:mt-0'}`}>
           <div className="flex items-center gap-2 mb-1.5 flex-wrap">
-            <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${badge.bg} ${badge.text} ${badge.border}`}>
+            <span className={`text-[10px] font-bold uppercase tracking-wider px-2 py-0.5 rounded border ${
+              isReady ? `${badge.bg} ${badge.text} ${badge.border}` : 'bg-neutral-800/30 text-neutral-600 border-neutral-700/30'
+            }`}>
               {entry.type}
             </span>
             <span className="text-xs text-neutral-500 font-medium flex items-center gap-1.5 truncate">
@@ -285,6 +331,11 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
           <h3 className="text-sm font-medium text-neutral-200 truncate" title={entry.pageTitle || entry.url}>
             {entry.pageTitle || entry.url}
           </h3>
+          {viewMode === 'list' && (
+            <p className="mt-1 truncate text-[11px] text-neutral-600" title={entry.url}>
+              {entry.url}
+            </p>
+          )}
           <div className="flex items-center gap-3 mt-2 text-xs text-neutral-500">
             <span className="flex items-center gap-1.5"><Clock className="w-3.5 h-3.5" /> {fmtTime(entry.capturedAt)}</span>
             {entry.contentLength && <span>• {fmtSize(entry.contentLength)}</span>}
@@ -311,11 +362,13 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
         </div>
       )}
 
-      <div className={`flex items-center gap-2 ${viewMode === 'list' ? 'shrink-0 w-64' : ''}`}>
+      <div className={viewMode === 'list' ? 'shrink-0 w-full md:w-72 flex flex-col gap-2' : 'flex items-center gap-2'}>
         <button
           onClick={() => { if (dlState !== 'pending') setRenameValue(prev => prev === null ? filename : null); }}
           disabled={dlState === 'pending'}
-          className={`flex-1 h-10 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-all ${
+          className={`h-10 rounded-xl text-xs font-medium flex items-center justify-center gap-2 transition-all ${
+            viewMode === 'list' ? 'w-full' : 'flex-1'
+          } ${
             dlState === 'pending' ? 'bg-neutral-800 text-neutral-300 cursor-wait' :
             dlState === 'done' ? 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20' :
             dlState === 'error' ? 'bg-rose-500/10 text-rose-400 border border-rose-500/20' :
@@ -332,19 +385,23 @@ function VideoCard({ entry, viewMode }: { entry: VideoEntry, viewMode: ViewMode 
             <><Download className="w-4 h-4" /> Download</>
           )}
         </button>
-        
-        <button 
-          onClick={() => { navigator.clipboard.writeText(entry.url); setCopied(true); setTimeout(() => setCopied(false), 2000); }}
-          className="w-10 h-10 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 flex items-center justify-center transition-colors text-neutral-400"
-        >
-          {copied ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
-        </button>
-        <a 
-          href={entry.url} target="_blank" rel="noreferrer"
-          className="w-10 h-10 rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 flex items-center justify-center transition-colors text-neutral-400"
-        >
-          <ExternalLink className="w-4 h-4" />
-        </a>
+
+        <div className={viewMode === 'list' ? 'grid grid-cols-2 gap-2' : 'contents'}>
+          <button
+            onClick={() => { navigator.clipboard.writeText(entry.url); setCopied(true); setTimeout(() => setCopied(false), 2000); }}
+            className={`${viewMode === 'list' ? 'h-10 w-full' : 'w-10 h-10'} rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 flex items-center justify-center transition-colors text-neutral-400`}
+          >
+            {copied ? <CheckCircle2 className="w-4 h-4 text-emerald-400" /> : <Copy className="w-4 h-4" />}
+          </button>
+          <a
+            href={entry.url}
+            target="_blank"
+            rel="noreferrer"
+            className={`${viewMode === 'list' ? 'h-10 w-full' : 'w-10 h-10'} rounded-xl bg-neutral-800 hover:bg-neutral-700 border border-neutral-700 flex items-center justify-center transition-colors text-neutral-400`}
+          >
+            <ExternalLink className="w-4 h-4" />
+          </a>
+        </div>
       </div>
 
       {renameValue !== null && dlState !== 'pending' && (
