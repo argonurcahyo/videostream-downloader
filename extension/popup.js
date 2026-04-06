@@ -27,6 +27,8 @@ document.addEventListener('DOMContentLoaded', async () => {
   document.getElementById('btn-clear').addEventListener('click', clearStreams);
   document.getElementById('btn-send-all').addEventListener('click', sendAll);
   document.getElementById('open-dashboard').addEventListener('click', openDashboard);
+  document.getElementById('btn-start-server').addEventListener('click', toggleServerPanel);
+  document.getElementById('btn-copy-cmd').addEventListener('click', copyServerCmd);
 });
 
 // ─── Load streams from background ─────────────────────────────────────────────
@@ -337,17 +339,47 @@ function sleep(ms) {
 
 // ─── Backend health check ─────────────────────────────────────────────────────
 async function checkBackend() {
-  const el = document.getElementById('backend-status');
+  const el  = document.getElementById('backend-status');
+  const btn = document.getElementById('btn-start-server');
   try {
     const res = await fetch(`${DASHBOARD_URL}/api/videos`, {
       signal: AbortSignal.timeout(2000),
     });
-    el.textContent = res.ok ? '✓ Backend: connected' : '✗ Backend: error';
-    el.style.color  = res.ok ? '#a6e3a1' : '#f38ba8';
+    if (res.ok) {
+      el.textContent  = '✓ Backend: connected';
+      el.style.color  = '#a6e3a1';
+      btn.textContent = '✓ Server Online';
+      btn.classList.add('server-online');
+      btn.classList.remove('server-offline');
+      // auto-hide panel when server is up
+      document.getElementById('server-cmd-panel').classList.remove('visible');
+    } else {
+      el.textContent  = '✗ Backend: error';
+      el.style.color  = '#f38ba8';
+      btn.textContent = '⚡ Start Server';
+      btn.classList.add('server-offline');
+      btn.classList.remove('server-online');
+    }
   } catch {
-    el.textContent = '✗ Backend: offline';
+    el.textContent  = '✗ Backend: offline';
     el.style.color  = '#f38ba8';
+    btn.textContent = '⚡ Start Server';
+    btn.classList.add('server-offline');
+    btn.classList.remove('server-online');
   }
+}
+
+// ─── Server command panel ─────────────────────────────────────────────────────
+function toggleServerPanel() {
+  const panel = document.getElementById('server-cmd-panel');
+  panel.classList.toggle('visible');
+}
+
+function copyServerCmd() {
+  const cmd = document.getElementById('server-cmd-text').textContent;
+  navigator.clipboard.writeText(cmd)
+    .then(() => toast('Command copied! Paste in terminal.'))
+    .catch(() => toast('Copy failed', true));
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────

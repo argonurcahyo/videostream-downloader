@@ -205,6 +205,54 @@
     ::-webkit-scrollbar-track { background: transparent; }
     ::-webkit-scrollbar-thumb { background: #313244; border-radius: 2px; }
 
+    /* ── Server command panel ── */
+    #server-cmd-panel {
+      display: none;
+      padding: 9px 13px;
+      border-bottom: 1px solid rgba(255,255,255,.05);
+      background: rgba(0,0,0,.18);
+    }
+    #server-cmd-panel.visible { display: block; }
+    .cmd-label {
+      font-size: 10px;
+      color: #6c7086;
+      margin-bottom: 6px;
+    }
+    .cmd-box {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+    }
+    #server-cmd-text {
+      flex: 1;
+      font-family: 'Consolas', 'Courier New', monospace;
+      font-size: 10px;
+      color: #cdd6f4;
+      background: rgba(255,255,255,.06);
+      border: 1px solid rgba(255,255,255,.09);
+      border-radius: 5px;
+      padding: 5px 8px;
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+      user-select: all;
+    }
+    #btn-copy-cmd {
+      background: #89b4fa;
+      color: #1e1e2e;
+      border: none;
+      border-radius: 5px;
+      padding: 5px 10px;
+      font-size: 11px;
+      font-weight: 700;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: background .15s;
+    }
+    #btn-copy-cmd:hover { background: #b4d0fa; }
+    #btn-start-server.server-online  { color: #a6e3a1; }
+    #btn-start-server.server-offline { color: #f38ba8; }
+
     /* ── Toast ── */
     .toast {
       position: fixed;
@@ -241,6 +289,15 @@
   <button id="btn-refresh">⟳ Refresh</button>
   <button id="btn-clear">✕ Clear</button>
   <button id="btn-send-all">↗ Send All</button>
+  <button id="btn-start-server">⚡ Start Server</button>
+</div>
+
+<div id="server-cmd-panel">
+  <div class="cmd-label">Jalankan perintah berikut dari terminal:</div>
+  <div class="cmd-box">
+    <span id="server-cmd-text">cd /d "d:\340057662\code\DDM\web" && npm run dev</span>
+    <button id="btn-copy-cmd">Copy</button>
+  </div>
 </div>
 
 <div id="stream-list">
